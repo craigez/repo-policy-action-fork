@@ -266,6 +266,41 @@ The action parses a subset of the [repolinter v2 JSON schema](https://github.com
 - `license-detectable-by-licensee` — requires the `licensee` Ruby gem
 - `fix` blocks — repolinter-action never executed fixes; neither does this action
 
+### Excluding files from content checks
+
+For `file-starts-with` and `file-contents`, `skip-paths-matching` contains
+regular expressions searched against repository-relative file paths. A file
+is excluded when any pattern matches. Patterns are case-sensitive, including
+when the content check uses case-insensitive flags.
+
+The repolinter object form is supported:
+
+```json
+"skip-paths-matching": {
+  "patterns": [
+    ".*\\.config\\.(ts|js|mjs|cjs)$",
+    ".*\\.d\\.ts$",
+    ".*\\.spec\\.",
+    "(^|/)\\.tmp/"
+  ]
+}
+```
+
+These patterns exclude config files, TypeScript declaration files, spec
+files, and files inside `.tmp/` directories. JSON requires each regex
+backslash to be escaped as `\\`. A direct list of pattern strings is also
+supported: `"skip-paths-matching": ["generated/"]`.
+
+Every entry is interpreted as a regex, including entries beginning with
+`.`. To match a literal dot, use `\.`; to match a file extension exactly,
+anchor the regex with `$`, for example `"\\.bin$"` in JSON. Bare `.bin` is
+a regex with a wildcard dot and no suffix anchor. Likewise, an exact
+filename pattern such as `babel.config.js` should escape its dots:
+`"(^|/)babel\\.config\\.js$"`.
+
+Invalid skip regexes produce a warning and are ignored; the remaining
+patterns are still applied.
+
 ---
 
 ## Roadmap
