@@ -434,5 +434,58 @@ class TestMultipleFailuresFlattened(unittest.TestCase):
         self.assertNotIn("file3.py", paths)
 
 
+class TestContentRuleSkipPatterns(unittest.TestCase):
+    """Both content rule types apply regex skips through the dispatcher."""
+
+    def test_skipped_files_excluded_but_missing_headers_still_fail(
+        self,
+    ) -> None:
+        """Both skip schemas exclude only the configured file paths."""
+        patterns = [r".*\.config\.(ts|js|mjs|cjs)$", r".*\.d\.ts$"]
+        files = {
+            "src/good.ts": "// Copyright Qualcomm\n",
+            "src/missing.ts": "export const value = 1;\n",
+            "eslint.config.js": "export default {};\n",
+            "packages/ui/src/global.d.ts": "declare const version: string;\n",
+        }
+        with tempfile.TemporaryDirectory() as repo:
+            for rel_path, content in files.items():
+                path = Path(repo) / rel_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            languages = detect_languages(repo)
+            for rule_type in ("file-starts-with", "file-contents"):
+                for skip_option in (patterns, {"patterns": patterns}):
+                    with self.subTest(rule_type=rule_type, skip=skip_option):
+                        config = {
+                            "version": 2,
+                            "rules": {
+                                "header": {
+                                    "level": "error",
+                                    "rule": {
+                                        "type": rule_type,
+                                        "options": {
+                                            "globsAll": ["**/*"],
+                                            "patterns": ["Copyright"],
+                                            "flags": "i",
+                                            "lineCount": 5,
+                                            "skip-paths-matching": skip_option,
+                                        },
+                                    },
+                                }
+                            },
+                        }
+                        results = run_all_rules(
+                            repo_path=repo,
+                            config=config,
+                            languages=languages,
+                            reporter=Reporter(),
+                        )
+                        self.assertEqual(len(results), 1)
+                        self.assertFalse(results[0].passed)
+                        self.assertEqual(results[0].level, "error")
+                        self.assertEqual(results[0].file_path, "src/missing.ts")
+
+
 if __name__ == "__main__":
     unittest.main()

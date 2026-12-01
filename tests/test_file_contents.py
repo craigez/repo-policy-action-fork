@@ -162,7 +162,7 @@ class TestFileContentsRule(unittest.TestCase):
             options={
                 "globsAll": ["src/*"],
                 "content": "Qualcomm",
-                "skip-paths-matching": [".bin"],
+                "skip-paths-matching": [r"\.bin$"],
             },
             reporter=self.reporter,
         )
@@ -188,6 +188,120 @@ class TestFileContentsRule(unittest.TestCase):
             reporter=self.reporter,
         )
         self.assertTrue(result.passed)
+
+    def test_skip_paths_matching_leading_dot_config_regex(self) -> None:
+        """Issue #33: a leading-dot regex excludes config files."""
+        repo = self._make_repo(
+            {
+                "src/main.ts": "// Copyright Qualcomm\n",
+                "packages/api/jest.config.mjs": "export default {};\n",
+            }
+        )
+        result = run(
+            repo_path=repo,
+            rule_name="source-license-headers-exist",
+            level="error",
+            options={
+                "globsAll": ["**/*"],
+                "content": "Copyright",
+                "skip-paths-matching": [r".*\.config\.(ts|js|mjs|cjs)$"],
+            },
+            reporter=self.reporter,
+        )
+        self.assertTrue(result.passed)
+
+    def test_skip_paths_matching_leading_dot_declaration_regex(self) -> None:
+        """Issue #33: the object schema honours a leading-dot regex."""
+        repo = self._make_repo(
+            {
+                "src/main.ts": "// Copyright Qualcomm\n",
+                "packages/react-app/src/shared/types/global.d.ts": (
+                    "declare const version: string;\n"
+                ),
+            }
+        )
+        result = run(
+            repo_path=repo,
+            rule_name="source-license-headers-exist",
+            level="error",
+            options={
+                "globsAll": ["**/*"],
+                "content": "Copyright",
+                "skip-paths-matching": {"patterns": [r".*\.d\.ts$"]},
+            },
+            reporter=self.reporter,
+        )
+        self.assertTrue(result.passed)
+
+    def test_skip_paths_matching_reported_patterns(self) -> None:
+        """Honour the exact regexes and dot-directory paths from issue #33."""
+        cases = [
+            (r".*.config\.(js|ts)", "eslint.config.js"),
+            (
+                r".*.config\.(js|ts)",
+                "packages/electron-app/electron-builder.config.ts",
+            ),
+            (r".*.d\.ts", "packages/react-app/src/vite-env.d.ts"),
+            # The unescaped dot also matches build.ts, as in Repolinter.
+            (r".*.d\.ts", "packages/common/codemod/build.ts"),
+            (
+                r".*.spec\.",
+                "packages/common/core/src/filter-control.api.spec.ts",
+            ),
+            (".tmp/", ".tmp/generated.ts"),
+            (".tmp/", "packages/api/.tmp/generated.ts"),
+        ]
+        for pattern, skipped_path in cases:
+            with self.subTest(pattern=pattern, path=skipped_path):
+                repo = self._make_repo(
+                    {
+                        "src/main.ts": "// Copyright Qualcomm\n",
+                        skipped_path: "export default {};\n",
+                    }
+                )
+                result = run(
+                    repo_path=repo,
+                    rule_name="source-license-headers-exist",
+                    level="error",
+                    options={
+                        "globsAll": ["**/*"],
+                        "content": "Copyright",
+                        "skip-paths-matching": {"patterns": [pattern]},
+                    },
+                    reporter=Reporter(),
+                )
+                self.assertTrue(result.passed)
+
+    def test_invalid_skip_regex_warns_and_valid_patterns_still_apply(
+        self,
+    ) -> None:
+        """An invalid leading-dot regex warns without disabling valid skips."""
+        repo = self._make_repo(
+            {
+                "src/main.ts": "export const value = 1;\n",
+                "eslint.config.js": "export default {};\n",
+            }
+        )
+        with self.assertLogs(
+            "src.rules.file_contents", level="WARNING"
+        ) as logs:
+            result = run(
+                repo_path=repo,
+                rule_name="source-license-headers-exist",
+                level="error",
+                options={
+                    "globsAll": ["**/*"],
+                    "content": "Copyright",
+                    "skip-paths-matching": [r".*[", r".*\.config\.js$"],
+                },
+                reporter=self.reporter,
+            )
+        self.assertFalse(result.passed)
+        self.assertEqual(
+            [failure.file_path for failure in result], ["src/main.ts"]
+        )
+        self.assertIn("source-license-headers-exist", logs.output[0])
+        self.assertIn("invalid skip pattern '.*['", logs.output[0])
 
     def test_skip_binary_files_option(self):
         """skip-binary-files skips files detected as binary by magic."""
