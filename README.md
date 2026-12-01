@@ -64,6 +64,38 @@ in JSON, as shown above.
 See [issue #35](https://github.com/qualcomm/repo-policy-action/issues/35)
 for the verified migration comparison.
 
+### Non-empty files without newline characters
+
+Repolinter's `file-starts-with` reader silently skips non-empty files
+containing no newline (`\n`) characters. repo-policy-action reads such a
+file as one line, so a positive `lineCount` includes its entire content.
+This can reveal missing headers in minified JavaScript or generated files
+such as a Sphinx `docs/searchindex.js`. Zero-byte files are still skipped
+by content checks.
+
+If the generated file is in scope for the policy, ensure its generation
+step supplies the required header. If policy owners decide to exempt it,
+append a narrow path exclusion to the affected rule's
+`options.skip-paths-matching.patterns` in a local override or the shared
+config. For example, this options fragment excludes the search index:
+
+```json
+{
+  "skip-paths-matching": {
+    "patterns": ["^docs/searchindex\\.js$"]
+  }
+}
+```
+
+Preserve the rule's other options and existing exclusions. Generated files
+are subject to the same scan exclusions as other files; being generated
+or containing no newlines does not itself exempt a file from header checks.
+This reading behavior is independent of dot-directory discovery and
+applies at any matched path.
+
+See [issue #34](https://github.com/qualcomm/repo-policy-action/issues/34)
+for the verified migration comparison.
+
 ---
 
 ## Usage
