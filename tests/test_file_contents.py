@@ -11,7 +11,11 @@ from pathlib import Path
 
 from src.gitignore import load_gitignore_matcher
 from src.reporter import Reporter
-from src.rules.file_contents import run
+from src.rules.file_contents import (
+    _compile_skip_patterns,
+    _should_skip_path,
+    run,
+)
 
 
 class TestFileContentsRule(unittest.TestCase):
@@ -271,6 +275,27 @@ class TestFileContentsRule(unittest.TestCase):
                     reporter=Reporter(),
                 )
                 self.assertTrue(result.passed)
+
+    def test_skip_patterns_preserve_regex_search_semantics(self) -> None:
+        """Keep filename, directory, wildcard, anchor and case semantics."""
+        cases = [
+            ("uthash.h", "src/uthash.h", True),
+            ("babel.config.js", "packages/ui/babel.config.js", True),
+            ("build/", "packages/api/build/generated.ts", True),
+            ("node_modules/", "node_modules/pkg/index.js", True),
+            ("generated/", "src/generated/code.ts", True),
+            # A leading dot is a regex wildcard, not extension shorthand.
+            (".bin", "src/dataXbin.backup", True),
+            (r"\.bin$", "src/data.bin", True),
+            (r"\.bin$", "src/data.bin.backup", False),
+            (r"\.bin$", "src/dataXbin", False),
+            (r".*\.config\.js$", "eslint.CONFIG.js", False),
+            (r".*\.config\.js$", "src/main.js", False),
+        ]
+        for pattern, path, expected in cases:
+            with self.subTest(pattern=pattern, path=path):
+                compiled = _compile_skip_patterns([pattern], "header")
+                self.assertEqual(_should_skip_path(path, compiled), expected)
 
     def test_invalid_skip_regex_warns_and_valid_patterns_still_apply(
         self,

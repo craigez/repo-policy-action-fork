@@ -329,12 +329,11 @@ def _compile_skip_patterns(
 ) -> list[re.Pattern]:
     """Compile skip-paths-matching entries into regex patterns.
 
-    Entries that look like file extensions (start with ``.``) are
-    converted to a suffix-match pattern. Other entries are compiled
-    as-is.
+    Every entry is compiled as-is, including patterns starting with ``.``.
+    Patterns are searched against repository-relative paths.
 
     Args:
-        skip_paths: List of extension strings or regex patterns.
+        skip_paths: List of regex patterns.
         rule_name: Used only for log messages.
 
     Returns:
@@ -342,12 +341,8 @@ def _compile_skip_patterns(
     """
     compiled: list[re.Pattern] = []
     for entry in skip_paths:
-        if entry.startswith("."):
-            pattern = re.escape(entry) + "$"
-        else:
-            pattern = entry
         try:
-            compiled.append(re.compile(pattern))
+            compiled.append(re.compile(entry))
         except re.error as exc:
             logger.warning(
                 "Rule '%s': invalid skip pattern %r: %s",
