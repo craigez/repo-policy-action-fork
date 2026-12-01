@@ -6,9 +6,10 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from src.config import load_config
 from src.reporter import Reporter
@@ -158,6 +159,222 @@ class TestLoadConfig(unittest.TestCase):
             )
             self.assertIsNotNone(result)
 
+
+class TestConfigExtends(unittest.TestCase):
+    """Tests for repolinter-compatible config inheritance."""
+
+    def setUp(self):
+        self.reporter = Reporter()
+
+    def _load_local_config(self, root: Path):
+        return load_config(
+            repo_path=str(root),
+            config_file=None,
+            config_url="https://example.com/default.json",
+            reporter=self.reporter,
+        )
+
+    def test_local_parent_rules_and_options_are_merged(self):
+        """A child keeps parent rules and merges its rule override by index."""
+        parent = {
+            "version": 2,
+            "rules": {
+                "license-file-exists": {
+                    "level": "error",
+                    "rule": {
+                        "type": "file-existence",
+                        "options": {"globsAny": ["LICENSE*"]},
+                    },
+                },
+                "source-license-headers-exist": {
+                    "level": "warning",
+                    "rule": {
+                        "type": "file-starts-with",
+                        "options": {
+                            "skip-paths-matching": {
+                                "patterns": [
+                                    "build/",
+                                    "node_modules/",
+                                    "uthash.h",
+                                ]
+                            }
+                        },
+                    },
+                },
+            },
+        }
+        child = {
+            "extends": "policy/default.json",
+            "rules": {
+                "source-license-headers-exist": {
+                    "level": "error",
+                    "rule": {
+                        "options": {
+                            "skip-paths-matching": {
+                                "patterns": [
+                                    "audio-route/include/audio_route.h"
+                                ]
+                            }
+                        }
+                    },
+                }
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent_path = root / "policy" / "default.json"
+            parent_path.parent.mkdir()
+            parent_path.write_text(json.dumps(parent), encoding="utf-8")
+            (root / "repolint.json").write_text(
+                json.dumps(child), encoding="utf-8"
+            )
+
+            result = self._load_local_config(root)
+
+        self.assertEqual(result["version"], 2)
+        self.assertIn("license-file-exists", result["rules"])
+        override = result["rules"]["source-license-headers-exist"]
+        self.assertEqual(override["level"], "error")
+        self.assertEqual(override["rule"]["type"], "file-starts-with")
+        self.assertEqual(
+            override["rule"]["options"]["skip-paths-matching"]["patterns"],
+            ["audio-route/include/audio_route.h", "node_modules/", "uthash.h"],
+        )
+
+    def test_local_relative_extends_resolves_from_declaring_config(self):
+        """A nested config resolves a relative parent from its own directory."""
+        root_config = {
+            "extends": "configs/child.json",
+            "rules": {"root-rule": {"rule": {"type": "file-existence"}}},
+        }
+        child_config = {
+            "extends": "../shared/base.json",
+            "rules": {"child-rule": {"rule": {"type": "file-existence"}}},
+        }
+        parent_config = {
+            "version": 2,
+            "rules": {"parent-rule": {"rule": {"type": "file-existence"}}},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "configs").mkdir()
+            (root / "shared").mkdir()
+            (root / "repolint.json").write_text(
+                json.dumps(root_config), encoding="utf-8"
+            )
+            (root / "configs" / "child.json").write_text(
+                json.dumps(child_config), encoding="utf-8"
+            )
+            (root / "shared" / "base.json").write_text(
+                json.dumps(parent_config), encoding="utf-8"
+            )
+
+            result = self._load_local_config(root)
+
+        self.assertEqual(
+            set(result["rules"]), {"parent-rule", "child-rule", "root-rule"}
+        )
+
+    @patch("src.config.requests.get")
+    def test_url_relative_extends_resolves_from_declaring_url(self, mock_get):
+        """A remote child resolves a relative parent URL before merging."""
+        child_response = MagicMock()
+        child_response.raise_for_status = MagicMock()
+        child_response.json.return_value = {
+            "extends": "shared/default.json",
+            "rules": {"child-rule": {"rule": {"type": "file-existence"}}},
+        }
+        parent_response = MagicMock()
+        parent_response.raise_for_status = MagicMock()
+        parent_response.json.return_value = {
+            "version": 2,
+            "rules": {"parent-rule": {"rule": {"type": "file-existence"}}},
+        }
+        mock_get.side_effect = [child_response, parent_response]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = load_config(
+                repo_path=tmp,
+                config_file=None,
+                config_url="https://example.com/policies/current.json",
+                reporter=self.reporter,
+            )
+
+        self.assertEqual(set(result["rules"]), {"parent-rule", "child-rule"})
+        self.assertEqual(
+            mock_get.call_args_list,
+            [
+                call("https://example.com/policies/current.json", timeout=30),
+                call(
+                    "https://example.com/policies/shared/default.json",
+                    timeout=30,
+                ),
+            ],
+        )
+
+    def test_cyclic_extends_returns_none(self):
+        """A cycle in local parents is rejected rather than recursed forever."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "repolint.json").write_text(
+                json.dumps({"extends": "parent.json", "rules": {}}),
+                encoding="utf-8",
+            )
+            (root / "parent.json").write_text(
+                json.dumps({"extends": "repolint.json", "rules": {}}),
+                encoding="utf-8",
+            )
+
+            result = self._load_local_config(root)
+
+        self.assertIsNone(result)
+
+    def test_rejects_more_than_twenty_extensions(self):
+        """A chain with more than twenty parent links is rejected."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index in range(21):
+                config = {"rules": {}}
+                if index < 20:
+                    config["extends"] = f"config-{index + 1}.json"
+                (root / f"config-{index}.json").write_text(
+                    json.dumps(config), encoding="utf-8"
+                )
+            (root / "repolint.json").write_text(
+                json.dumps({"extends": "config-0.json", "rules": {}}),
+                encoding="utf-8",
+            )
+
+            result = self._load_local_config(root)
+
+        self.assertIsNone(result)
+
+    def test_accepts_twenty_extensions(self):
+        """A chain with exactly twenty parent links resolves successfully."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for index in range(20):
+                config = {"rules": {}}
+                if index < 19:
+                    config["extends"] = f"config-{index + 1}.json"
+                else:
+                    config["version"] = 2
+                    config["rules"] = {
+                        "parent-rule": {"rule": {"type": "file-existence"}}
+                    }
+                (root / f"config-{index}.json").write_text(
+                    json.dumps(config), encoding="utf-8"
+                )
+            (root / "repolint.json").write_text(
+                json.dumps({"extends": "config-0.json", "rules": {}}),
+                encoding="utf-8",
+            )
+
+            result = self._load_local_config(root)
+
+        self.assertEqual(set(result["rules"]), {"parent-rule"})
 
 if __name__ == "__main__":
     unittest.main()
