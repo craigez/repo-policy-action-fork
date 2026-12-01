@@ -11,7 +11,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
-from src.config import load_config
+from src.config import (
+    _deep_merge,
+    _fetch_json_url,
+    _is_url,
+    _load_config_location,
+    _location_identifier,
+    _resolve_parent_location,
+    _validate_config,
+    load_config,
+)
 from src.reporter import Reporter
 
 
@@ -375,6 +384,104 @@ class TestConfigExtends(unittest.TestCase):
             result = self._load_local_config(root)
 
         self.assertEqual(set(result["rules"]), {"parent-rule"})
+
+
+class TestConfigHelpers(unittest.TestCase):
+    """Unit tests for config module helpers used by inheritance resolution."""
+
+    def setUp(self):
+        self.reporter = Reporter()
+
+    def test_deep_merge_matches_lodash_object_and_array_behavior(self):
+        """Objects merge recursively and child arrays replace by index."""
+        parent = {
+            "rules": {
+                "header": {
+                    "options": {
+                        "patterns": ["build/", "node_modules/", "uthash.h"]
+                    }
+                }
+            }
+        }
+        child = {
+            "rules": {
+                "header": {
+                    "options": {"patterns": ["generated/"]},
+                    "level": "error",
+                }
+            }
+        }
+
+        result = _deep_merge(parent, child)
+
+        self.assertEqual(
+            result["rules"]["header"]["options"]["patterns"],
+            ["generated/", "node_modules/", "uthash.h"],
+        )
+        self.assertEqual(result["rules"]["header"]["level"], "error")
+        self.assertEqual(
+            parent["rules"]["header"]["options"]["patterns"],
+            ["build/", "node_modules/", "uthash.h"],
+        )
+
+    def test_url_and_parent_location_helpers(self):
+        """Only HTTP(S) URLs are remote config locations and parents resolve."""
+        with tempfile.TemporaryDirectory() as tmp:
+            child_path = Path(tmp) / "configs" / "child.json"
+            self.assertFalse(_is_url(child_path))
+            self.assertFalse(_is_url("relative/default.json"))
+            self.assertFalse(_is_url("file:///tmp/default.json"))
+            self.assertTrue(_is_url("https://example.com/default.json"))
+            self.assertEqual(
+                _location_identifier(child_path), str(child_path.resolve())
+            )
+            self.assertEqual(
+                _resolve_parent_location(child_path, "../base.json"),
+                (Path(tmp) / "base.json").resolve(),
+            )
+
+        url = "https://example.com/policies/current.json"
+        self.assertEqual(_location_identifier(url), url)
+        self.assertEqual(
+            _resolve_parent_location(url, "shared/default.json"),
+            "https://example.com/policies/shared/default.json",
+        )
+        self.assertEqual(
+            _resolve_parent_location(url, "https://other.example/default.json"),
+            "https://other.example/default.json",
+        )
+
+    def test_load_config_location_rejects_non_object_json(self):
+        """Only top-level JSON objects can be used as policy configs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text("[]", encoding="utf-8")
+
+            result = _load_config_location(path, self.reporter)
+
+        self.assertIsNone(result)
+
+    @patch("src.config.requests.get")
+    def test_fetch_json_url_returns_response_json(self, mock_get):
+        """Remote config helper parses the JSON response after status checking."""
+        response = MagicMock()
+        response.json.return_value = {"version": 2, "rules": {}}
+        mock_get.return_value = response
+
+        result = _fetch_json_url(
+            "https://example.com/default.json", self.reporter
+        )
+
+        self.assertEqual(result, {"version": 2, "rules": {}})
+        response.raise_for_status.assert_called_once_with()
+        mock_get.assert_called_once_with(
+            "https://example.com/default.json", timeout=30
+        )
+
+    def test_validate_config_rejects_missing_rules(self):
+        """Validation rejects an otherwise valid top-level JSON object."""
+        self.assertIsNone(_validate_config({"version": 2}, self.reporter))
+
 
 if __name__ == "__main__":
     unittest.main()
