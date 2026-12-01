@@ -18,9 +18,51 @@ This action is deliberately scoped to **structural repository policy** — it do
 
 **Composite action wrapping a Python script.** The `action.yml` defines a composite action that simply invokes `python3 src/main.py`. This keeps the action self-contained in one repository, avoids Docker image build times, and makes local testing straightforward (`python3 src/main.py --repo-path .`).
 
-**Backwards-compatible config format.** The action parses a strict subset of the `repolint.json` schema from the original repolinter tool. This means existing repos with a custom `repolint.json` override file at their root require zero changes at migration time. A simpler config format is planned for a future v2 release.
+**Backwards-compatible config format.** The action parses a strict subset of the `repolint.json` schema from the original repolinter tool. Existing repo-root overrides using supported rule types can be reused without format conversion. Broader file coverage can produce additional findings; see [Migration from Repolinter](#migration-from-repolinter). A simpler config format is planned for a future v2 release.
 
 **No Scorecard duplication.** OpenSSF Scorecard (run weekly via `ossf/scorecard-action`) covers some of the same ground — License file detection, Binary-Artifacts detection. This action retains those checks as a per-PR gate (Scorecard only runs on a schedule and posts to the Security tab; it does not block merges). The two are complementary, not duplicative.
+
+---
+
+## Migration from Repolinter
+
+Config compatibility does not guarantee identical findings. Even with the
+same configuration and repository commit, repo-policy-action can check
+files that Repolinter silently skipped. These are expected coverage
+improvements that can reveal missing license headers during migration.
+
+### Source files inside dot-directories
+
+Repolinter's default globbing excludes dot-prefixed path components.
+repo-policy-action includes them: a `globsAll` pattern such as `**/*.py`
+can match `.github/lava/render.py` and Python files in other dot-directories.
+Normal exclusions still apply, including built-in skip directories such as
+`.git/`, `node_modules/`, and `build/`, [`.gitignore` handling](#gitignore-handling),
+and the rule's `skip-paths-matching` options.
+
+A newly discovered file must satisfy all configured header patterns. For
+example, an SPDX identifier alone does not satisfy a rule that also
+requires a copyright notice. Add the required header if the file is in
+scope for the policy. If policy owners decide to exempt it, append an
+explicit exclusion to the affected rule's `options.skip-paths-matching.patterns`
+in a [local config override](#config-resolution-order) or the shared policy
+config. This options fragment excludes one file:
+
+```json
+{
+  "skip-paths-matching": {
+    "patterns": ["^\\.github/lava/render\\.py$"]
+  }
+}
+```
+
+Preserve the rule's other options and existing exclusions. To exempt the
+whole `.github/` directory, use the regex `^\.github/` instead. These
+patterns match repository-relative paths; backslashes must be escaped
+in JSON, as shown above.
+
+See [issue #35](https://github.com/qualcomm/repo-policy-action/issues/35)
+for the verified migration comparison.
 
 ---
 
