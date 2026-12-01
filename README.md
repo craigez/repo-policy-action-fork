@@ -59,6 +59,41 @@ locally) to scan the full working tree regardless of `.gitignore`.
 2. `repolint.json` at repo root (backwards-compatible override)
 3. URL from `config_url` input (the Qualcomm org default config)
 
+### Extending a policy
+
+`repolint.json` supports the repolinter-compatible `extends` key. Use it to
+inherit a shared policy and override only the rules that differ:
+
+```json
+{
+  "extends": "https://raw.githubusercontent.com/qualcomm/.github/main/repolint.json",
+  "rules": {
+    "source-license-headers-exist": {
+      "level": "error",
+      "rule": {
+        "options": {
+          "skip-paths-matching": {
+            "patterns": ["generated/"]
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The action resolves an `extends` value relative to the config that declares
+it: a relative path uses that file's directory, and a relative URL uses that
+URL's directory. Absolute HTTP(S) URLs are fetched directly.
+
+Objects merge recursively, with child values taking precedence. Arrays merge
+by index to match repolinter's `lodash.merge` behavior. For example, a parent
+array `['build/', 'node_modules/', 'uthash.h']` and a child array
+`['generated/']` produce `['generated/', 'node_modules/', 'uthash.h']`.
+
+The action rejects inheritance cycles and chains with more than 20 parent
+configs. It emits a configuration error if any parent cannot be loaded.
+
 ---
 
 ## Rule Coverage
